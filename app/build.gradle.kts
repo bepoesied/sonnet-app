@@ -16,8 +16,8 @@ android {
         applicationId = "pw.kmr.sonnet"
         minSdk = 33
         targetSdk = 36
-        versionCode = 3
-        versionName = "26.11.23.1"
+        versionCode = 4
+        versionName = "26.12.21.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
