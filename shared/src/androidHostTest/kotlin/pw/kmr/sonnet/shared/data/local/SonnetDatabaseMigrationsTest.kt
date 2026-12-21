@@ -169,6 +169,55 @@ class SonnetDatabaseMigrationsTest {
         }
     }
 
+    @Test
+    fun `migration from v5 to v6 adds metadata columns and collection tables`() {
+        withInMemoryDatabase { connection ->
+            createV5Schema(connection)
+            connection.execSQL(
+                """
+                INSERT INTO library_items (id, title, author, coverImageUrl, isCompleted, updatedAtEpochMillis)
+                VALUES ('book-6', 'Elantris', 'Brandon Sanderson', NULL, 0, 6000)
+                """.trimIndent()
+            )
+
+            MIGRATION_5_6.migrate(connection)
+
+            assertV6SchemaColumns(connection)
+
+            connection.prepare(
+                "SELECT title, progressPercent, subtitle, genresJson, collectionsJson FROM library_items WHERE id = 'book-6'"
+            ).use { stmt ->
+                assertEquals(true, stmt.step())
+                assertEquals("Elantris", stmt.getText(0))
+                assertEquals(0L, stmt.getLong(1))
+                assertEquals(true, stmt.isNull(2))
+                assertEquals("[]", stmt.getText(3))
+                assertEquals("[]", stmt.getText(4))
+            }
+        }
+    }
+
+    @Test
+    fun `migration from v1 to v6 succeeds and preserves existing data`() {
+        withInMemoryDatabase { connection ->
+            createV1Schema(connection)
+            connection.execSQL(
+                """
+                INSERT INTO library_items (id, title, author, coverImageUrl, updatedAtEpochMillis)
+                VALUES ('book-1', 'Dune', 'Frank Herbert', NULL, 1000)
+                """.trimIndent()
+            )
+
+            MIGRATION_1_2.migrate(connection)
+            MIGRATION_2_3.migrate(connection)
+            MIGRATION_3_4.migrate(connection)
+            MIGRATION_4_5.migrate(connection)
+            MIGRATION_5_6.migrate(connection)
+
+            assertV6SchemaColumns(connection)
+        }
+    }
+
     private fun withInMemoryDatabase(block: (SQLiteConnection) -> Unit) {
         val jdbcConnection = DriverManager.getConnection("jdbc:sqlite::memory:")
         val connection = JdbcSQLiteConnection(jdbcConnection)
@@ -247,6 +296,80 @@ class SonnetDatabaseMigrationsTest {
                 """.trimIndent()
             )
         }
+    }
+
+    private fun createV5Schema(connection: SQLiteConnection) {
+        createV4Schema(connection, includeIsCompleted = false)
+        MIGRATION_4_5.migrate(connection)
+    }
+
+    private fun assertV6SchemaColumns(connection: SQLiteConnection) {
+        assertEquals(
+            setOf(
+                "id",
+                "title",
+                "author",
+                "coverImageUrl",
+                "isCompleted",
+                "updatedAtEpochMillis",
+                "subtitle",
+                "narrator",
+                "genresJson",
+                "progressPercent",
+                "lastPlayedAtEpochMillis",
+                "insertedAtEpochMillis",
+                "collectionsJson"
+            ),
+            tableColumns(connection, "library_items")
+        )
+        assertEquals(
+            setOf(
+                "id",
+                "name",
+                "author",
+                "description",
+                "coverUrl",
+                "previewCoverUrlsJson",
+                "parentCollectionIdsJson",
+                "isTopLevel",
+                "itemCount",
+                "bookCount",
+                "completedCount",
+                "isCompleted",
+                "insertedAtEpochMillis",
+                "lastPlayedAtEpochMillis",
+                "nextBookId",
+                "detailSyncedAtEpochMillis",
+                "updatedAtEpochMillis"
+            ),
+            tableColumns(connection, "collections")
+        )
+        assertEquals(
+            setOf(
+                "collectionId",
+                "id",
+                "itemType",
+                "position",
+                "sequence",
+                "sortOrder",
+                "childCollectionId",
+                "bookId"
+            ),
+            tableColumns(connection, "collection_items")
+        )
+        val itemIndexes = tableIndexes(connection, "collection_items")
+        assertEquals(true, "index_collection_items_bookId" in itemIndexes)
+        assertEquals(true, "index_collection_items_childCollectionId" in itemIndexes)
+    }
+
+    private fun tableIndexes(connection: SQLiteConnection, tableName: String): Set<String> {
+        val indexes = mutableSetOf<String>()
+        connection.prepare("PRAGMA index_list($tableName)").use { stmt ->
+            while (stmt.step()) {
+                indexes += stmt.getText(1)
+            }
+        }
+        return indexes
     }
 
     private fun assertV5SchemaColumns(connection: SQLiteConnection) {

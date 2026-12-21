@@ -4,9 +4,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import pw.kmr.sonnet.shared.model.AppSettings
+import pw.kmr.sonnet.shared.model.LibrarySortOrder
 
 class AppSettingsRepository(
     private val dataStore: DataStore<Preferences>
@@ -15,7 +17,13 @@ class AppSettingsRepository(
         val cadenceSeconds = (preferences[PLAYBACK_SYNC_CADENCE_SECONDS]
             ?: AppSettings.DEFAULT_PLAYBACK_SYNC_CADENCE_SECONDS)
             .coerceAtLeast(AppSettings.MIN_PLAYBACK_SYNC_CADENCE_SECONDS)
-        AppSettings(playbackSyncCadenceSeconds = cadenceSeconds)
+        val sortOrder = preferences[LIBRARY_SORT_ORDER]
+            ?.let { stored -> LibrarySortOrder.entries.firstOrNull { it.name == stored } }
+            ?: LibrarySortOrder.RecentlyPlayed
+        AppSettings(
+            playbackSyncCadenceSeconds = cadenceSeconds,
+            librarySortOrder = sortOrder
+        )
     }
 
     suspend fun setPlaybackSyncCadence(seconds: Long) {
@@ -25,7 +33,14 @@ class AppSettingsRepository(
         }
     }
 
+    suspend fun setLibrarySortOrder(sortOrder: LibrarySortOrder) {
+        dataStore.edit { preferences ->
+            preferences[LIBRARY_SORT_ORDER] = sortOrder.name
+        }
+    }
+
     private companion object {
         val PLAYBACK_SYNC_CADENCE_SECONDS = longPreferencesKey("playback_sync_cadence_seconds")
+        val LIBRARY_SORT_ORDER = stringPreferencesKey("library_sort_order")
     }
 }

@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import pw.kmr.sonnet.shared.data.local.dao.DownloadedBookDuration
 import pw.kmr.sonnet.shared.data.local.dao.LibraryDao
+import pw.kmr.sonnet.shared.data.local.entity.CollectionEntity
+import pw.kmr.sonnet.shared.data.local.entity.CollectionItemEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadedBookEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadedChapterEntity
@@ -13,6 +15,8 @@ import pw.kmr.sonnet.shared.data.local.entity.PlaybackProgressEntity
 
 internal class FakeLibraryDao : LibraryDao {
     val libraryItemsFlow = MutableStateFlow<List<LibraryItemEntity>>(emptyList())
+    val collectionsFlow = MutableStateFlow<List<CollectionEntity>>(emptyList())
+    val collectionItemsFlow = MutableStateFlow<List<CollectionItemEntity>>(emptyList())
     val downloadsFlow = MutableStateFlow<List<DownloadEntity>>(emptyList())
     val downloadedBooksFlow = MutableStateFlow<List<DownloadedBookEntity>>(emptyList())
     val downloadedChaptersFlow = MutableStateFlow<List<DownloadedChapterEntity>>(emptyList())
@@ -20,14 +24,48 @@ internal class FakeLibraryDao : LibraryDao {
 
     override fun observeLibraryItems(): Flow<List<LibraryItemEntity>> = libraryItemsFlow
 
+    override fun observeLibraryItemsByIds(bookIds: List<String>): Flow<List<LibraryItemEntity>> =
+        libraryItemsFlow.map { list -> list.filter { it.id in bookIds } }
+
+    override fun observeCollections(): Flow<List<CollectionEntity>> =
+        collectionsFlow.map { list -> list.sortedBy { it.name.lowercase() } }
+
+    override fun observeCollectionsByIds(collectionIds: List<String>): Flow<List<CollectionEntity>> =
+        collectionsFlow.map { list -> list.filter { it.id in collectionIds } }
+
+    override fun observeCollection(collectionId: String): Flow<CollectionEntity?> =
+        collectionsFlow.map { list -> list.firstOrNull { it.id == collectionId } }
+
+    override suspend fun allCollections(): List<CollectionEntity> = collectionsFlow.value
+
+    override suspend fun collectionsByIds(collectionIds: List<String>): List<CollectionEntity> =
+        collectionsFlow.value.filter { it.id in collectionIds }
+
+    override fun observeCollectionItems(collectionId: String): Flow<List<CollectionItemEntity>> =
+        collectionItemsFlow.map { list ->
+            list.filter { it.collectionId == collectionId }
+                .sortedWith(compareBy<CollectionItemEntity>({ it.position }, { it.sortOrder ?: Double.MAX_VALUE }, { it.id }))
+        }
+
     override suspend fun libraryItem(bookId: String): LibraryItemEntity? =
         libraryItemsFlow.value.firstOrNull { it.id == bookId }
 
     override fun observeDownloads(): Flow<List<DownloadEntity>> = downloadsFlow
 
+    override fun observeDownloadsByBookIds(bookIds: List<String>): Flow<List<DownloadEntity>> =
+        downloadsFlow.map { list -> list.filter { it.libraryItemId in bookIds } }
+
     override fun observeDownloadedBooks(): Flow<List<DownloadedBookEntity>> = downloadedBooksFlow
 
+    override fun observeDownloadedBooksByIds(bookIds: List<String>): Flow<List<DownloadedBookEntity>> =
+        downloadedBooksFlow.map { list -> list.filter { it.id in bookIds } }
+
     override fun observePlaybackProgress(): Flow<List<PlaybackProgressEntity>> = playbackProgressFlow
+
+    override fun observePlaybackProgressByBookIds(bookIds: List<String>): Flow<List<PlaybackProgressEntity>> =
+        playbackProgressFlow.map { list -> list.filter { it.libraryItemId in bookIds } }
+
+    override suspend fun allPlaybackProgress(): List<PlaybackProgressEntity> = playbackProgressFlow.value
 
     override fun observeDownloadedBookDurations(): Flow<List<DownloadedBookDuration>> =
         downloadedChaptersFlow.map { chapters ->
@@ -41,6 +79,9 @@ internal class FakeLibraryDao : LibraryDao {
                     )
                 }
         }
+
+    override fun observeDownloadedBookDurationsByBookIds(bookIds: List<String>): Flow<List<DownloadedBookDuration>> =
+        observeDownloadedBookDurations().map { list -> list.filter { it.bookId in bookIds } }
 
     override suspend fun playbackProgress(bookId: String): PlaybackProgressEntity? =
         playbackProgressFlow.value.firstOrNull { it.libraryItemId == bookId }
@@ -72,7 +113,11 @@ internal class FakeLibraryDao : LibraryDao {
     override suspend fun updateLibraryItemCompletion(bookId: String, isCompleted: Boolean, updatedAtEpochMillis: Long) {
         libraryItemsFlow.value = libraryItemsFlow.value.map { current ->
             if (current.id == bookId) {
-                current.copy(isCompleted = isCompleted, updatedAtEpochMillis = updatedAtEpochMillis)
+                current.copy(
+                    isCompleted = isCompleted,
+                    progressPercent = if (isCompleted) 100 else 0,
+                    updatedAtEpochMillis = updatedAtEpochMillis
+                )
             } else {
                 current
             }
@@ -139,6 +184,33 @@ internal class FakeLibraryDao : LibraryDao {
 
     override suspend fun downloadedChapters(bookId: String): List<DownloadedChapterEntity> =
         downloadedChaptersFlow.value.filter { it.bookId == bookId }.sortedBy { it.position }
+
+    override suspend fun upsertCollections(collections: List<CollectionEntity>) {
+        val incomingIds = collections.mapTo(mutableSetOf()) { it.id }
+        collectionsFlow.value = collectionsFlow.value.filterNot { it.id in incomingIds } + collections
+    }
+
+    override suspend fun deleteCollection(collectionId: String) {
+        collectionsFlow.value = collectionsFlow.value.filterNot { it.id == collectionId }
+    }
+
+    override suspend fun deleteCollectionItems(collectionId: String) {
+        collectionItemsFlow.value = collectionItemsFlow.value.filterNot { it.collectionId == collectionId }
+    }
+
+    override suspend fun upsertCollectionItems(items: List<CollectionItemEntity>) {
+        val keys = items.mapTo(mutableSetOf()) { it.collectionId to it.id }
+        collectionItemsFlow.value =
+            collectionItemsFlow.value.filterNot { (it.collectionId to it.id) in keys } + items
+    }
+
+    override suspend fun deleteAllCollectionItems() {
+        collectionItemsFlow.value = emptyList()
+    }
+
+    override suspend fun deleteAllCollections() {
+        collectionsFlow.value = emptyList()
+    }
 
     override suspend fun deleteAllPlaybackProgress() {
         playbackProgressFlow.value = emptyList()

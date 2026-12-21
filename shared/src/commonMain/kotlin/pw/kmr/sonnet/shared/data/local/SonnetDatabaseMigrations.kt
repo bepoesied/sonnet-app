@@ -14,6 +14,8 @@ import androidx.sqlite.execSQL
  *           (using temp table copy pattern)
  * v4 → v5: Add isCompleted column to playback_progress (defensively checking PRAGMA table_info
  *           so devices that previously ran an older v3→v4 migration do not crash)
+ * v5 → v6: Add extended metadata & progress/collection columns to library_items;
+ *           create collections and collection_items tables
  *
  * New installs get all migrations applied sequentially.
  */
@@ -115,6 +117,76 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         if (!connection.hasColumn(tableName = "playback_progress", columnName = "isCompleted")) {
             connection.execSQL("ALTER TABLE playback_progress ADD COLUMN isCompleted INTEGER NOT NULL DEFAULT 0")
         }
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(connection: SQLiteConnection) {
+        if (!connection.hasColumn(tableName = "library_items", columnName = "subtitle")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN subtitle TEXT")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "narrator")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN narrator TEXT")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "genresJson")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN genresJson TEXT NOT NULL DEFAULT '[]'")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "progressPercent")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN progressPercent INTEGER NOT NULL DEFAULT 0")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "lastPlayedAtEpochMillis")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN lastPlayedAtEpochMillis INTEGER")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "insertedAtEpochMillis")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN insertedAtEpochMillis INTEGER")
+        }
+        if (!connection.hasColumn(tableName = "library_items", columnName = "collectionsJson")) {
+            connection.execSQL("ALTER TABLE library_items ADD COLUMN collectionsJson TEXT NOT NULL DEFAULT '[]'")
+        }
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS collections (
+                id TEXT NOT NULL PRIMARY KEY,
+                name TEXT NOT NULL,
+                author TEXT,
+                description TEXT,
+                coverUrl TEXT,
+                previewCoverUrlsJson TEXT NOT NULL,
+                parentCollectionIdsJson TEXT NOT NULL,
+                isTopLevel INTEGER NOT NULL,
+                itemCount INTEGER NOT NULL,
+                bookCount INTEGER NOT NULL,
+                completedCount INTEGER NOT NULL,
+                isCompleted INTEGER NOT NULL,
+                insertedAtEpochMillis INTEGER,
+                lastPlayedAtEpochMillis INTEGER,
+                nextBookId TEXT,
+                detailSyncedAtEpochMillis INTEGER,
+                updatedAtEpochMillis INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS collection_items (
+                collectionId TEXT NOT NULL,
+                id TEXT NOT NULL,
+                itemType TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                sequence TEXT,
+                sortOrder REAL,
+                childCollectionId TEXT,
+                bookId TEXT,
+                PRIMARY KEY(collectionId, id)
+            )
+            """.trimIndent()
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_collection_items_bookId ON collection_items (bookId)"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_collection_items_childCollectionId ON collection_items (childCollectionId)"
+        )
     }
 }
 

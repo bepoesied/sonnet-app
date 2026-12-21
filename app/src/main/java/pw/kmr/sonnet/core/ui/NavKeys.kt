@@ -8,3 +8,11 @@ data object LoginKey : NavKey
 
 @Serializable
 data object LibraryKey : NavKey
+
+@Serializable
+data object LibraryRootKey : NavKey
+
+@Serializable
+data class CollectionDetailKey(
+    val collectionId: String
+) : NavKey

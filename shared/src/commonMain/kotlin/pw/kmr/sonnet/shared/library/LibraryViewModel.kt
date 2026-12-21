@@ -6,72 +6,99 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import pw.kmr.sonnet.shared.model.DownloadStatus
+import pw.kmr.sonnet.shared.data.preferences.AppSettingsRepository
 import pw.kmr.sonnet.shared.model.LibraryBook
+import pw.kmr.sonnet.shared.model.LibraryCollection
+import pw.kmr.sonnet.shared.model.LibraryShelfItem
+import pw.kmr.sonnet.shared.model.LibrarySortOrder
 
 class LibraryViewModel(
     private val repository: LibraryViewModelRepository,
     private val requiresReauth: Flow<Boolean> = flowOf(false),
     private val downloadScheduler: BookDownloadScheduler? = null,
-    private val isOnline: Flow<Boolean> = flowOf(true)
+    private val isOnline: Flow<Boolean> = flowOf(true),
+    private val settingsRepository: AppSettingsRepository? = null,
+    private val downloadController: BookDownloadController = BookDownloadController(repository, downloadScheduler)
 ) : ViewModel() {
     private val refreshState = MutableStateFlow(RefreshState())
-    private val downloadJobs = mutableMapOf<String, Job>()
-    private val downloadJobsMutex = Mutex()
     private val searchQuery = MutableStateFlow("")
+    private val fallbackSortOrder = MutableStateFlow(LibrarySortOrder.RecentlyPlayed)
     private var refreshInProgress = false
 
+    private val sortOrderFlow: Flow<LibrarySortOrder> =
+        settingsRepository?.settings?.map { it.librarySortOrder } ?: fallbackSortOrder
+
+    private val onlineState = isOnline.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = true
+    )
+
     // Keep one eagerly collected database stream so startup refresh cannot delay cached content.
-    private val localLibrary = repository.libraryItems
-        .map { books -> LocalLibraryState(books = books, hasLoaded = true) }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = LocalLibraryState()
+    private val localLibrary = combine(
+        repository.libraryItems,
+        repository.collections
+    ) { books, collections ->
+        LocalLibraryState(books = books, collections = collections, hasLoaded = true)
+    }.distinctUntilChanged().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = LocalLibraryState()
+    )
+
+    private val controlsState: Flow<LibraryControlsState> = combine(
+        searchQuery,
+        sortOrderFlow
+    ) { query, sortOrder ->
+        LibraryControlsState(
+            searchQuery = query,
+            sortOrder = sortOrder
         )
+    }
 
     val uiState: StateFlow<LibraryUiState> = combine(
-        localLibrary, refreshState, searchQuery, requiresReauth, isOnline
-    ) { local, refresh, query, needsReauth, online ->
-        val filtered = if (query.isBlank()) local.books
-        else {
-            val lowerQuery = query.lowercase()
-            local.books.filter { book ->
-                book.title.lowercase().contains(lowerQuery) ||
-                    book.author?.lowercase()?.contains(lowerQuery) == true
-            }
-        }
+        localLibrary, refreshState, controlsState, requiresReauth, onlineState
+    ) { local, refresh, controls, needsReauth, online ->
+        val shelfItems = ShelfProjector.projectShelf(
+            books = local.books,
+            collections = local.collections,
+            sortOrder = controls.sortOrder,
+            searchQuery = controls.searchQuery
+        )
+        val continueListening = ShelfProjector.continueListening(local.books)
+
         LibraryUiState(
-            books = filtered,
+            shelfItems = shelfItems,
+            continueListening = continueListening,
+            hasCollections = local.collections.isNotEmpty(),
+            sortOrder = controls.sortOrder,
             isRefreshing = refresh.isRefreshing,
             lastRefreshFailed = refresh.lastRefreshFailed,
             errorMessage = refresh.lastErrorMessage,
             initialLoadComplete = local.hasLoaded,
-            searchQuery = query,
+            searchQuery = controls.searchQuery,
             requiresReauth = needsReauth,
             isOnline = online
         )
-    }.stateIn(
+    }.distinctUntilChanged().stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = LibraryUiState()
     )
 
     init {
-        resumeInterruptedDownloads()
+        downloadController.resumeInterruptedDownloads(viewModelScope, ::postError)
         refreshAfterLocalLibraryIsLoaded()
     }
 
@@ -127,15 +154,19 @@ class LibraryViewModel(
         searchQuery.value = query
     }
 
-    fun swipeDownloadAction(book: LibraryBook) {
-        when (book.downloadStatus) {
-            DownloadStatus.NotDownloaded,
-            DownloadStatus.Failed -> download(book)
-
-            DownloadStatus.Queued,
-            DownloadStatus.Downloading,
-            DownloadStatus.Downloaded -> cancelOrDeleteDownload(book)
+    fun updateSortOrder(sortOrder: LibrarySortOrder) {
+        val settingsRepo = settingsRepository
+        if (settingsRepo != null) {
+            viewModelScope.launch {
+                settingsRepo.setLibrarySortOrder(sortOrder)
+            }
+        } else {
+            fallbackSortOrder.value = sortOrder
         }
+    }
+
+    fun swipeDownloadAction(book: LibraryBook) {
+        downloadController.handleDownloadAction(book, viewModelScope, ::postError)
     }
 
     fun swipeCompletionAction(book: LibraryBook) {
@@ -145,125 +176,34 @@ class LibraryViewModel(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
-                refreshState.value = refreshState.value.copy(
-                    lastErrorMessage = throwable.message ?: "Unable to update completion state."
-                )
+                postError(throwable.message ?: "Unable to update completion state.")
             }
         }
     }
 
-    private fun download(book: LibraryBook) {
-        val scheduler = downloadScheduler
-        if (scheduler != null) {
-            viewModelScope.launch {
-                try {
-                    repository.markDownloadQueued(book.id)
-                    scheduler.enqueueDownload(book.id, restartInProgress = false)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (throwable: Throwable) {
-                    refreshState.value = refreshState.value.copy(
-                        lastErrorMessage = throwable.message ?: "Unable to download ${book.title}."
-                    )
-                }
-            }
+    fun swipeCollectionCompletionAction(collection: LibraryCollection) {
+        if (collection.bookCount <= 0) return
+        if (!onlineState.value) {
+            postError("Connect to the internet to update collection completion.")
             return
         }
-
         viewModelScope.launch {
-            downloadJobsMutex.withLock {
-                if (downloadJobs.containsKey(book.id)) return@launch
-                downloadJobs[book.id] = launch {
-                    try {
-                        repository.downloadBook(book.id)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (throwable: Throwable) {
-                        refreshState.value = refreshState.value.copy(
-                            lastErrorMessage = throwable.message ?: "Unable to download ${book.title}."
-                        )
-                    } finally {
-                        downloadJobsMutex.withLock { downloadJobs.remove(book.id) }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun cancelOrDeleteDownload(book: LibraryBook) {
-        val scheduler = downloadScheduler
-        if (scheduler != null) {
-            viewModelScope.launch {
-                try {
-                    scheduler.cancelDownload(book.id)
-                    repository.deleteDownload(book.id)
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (throwable: Throwable) {
-                    refreshState.value = refreshState.value.copy(
-                        lastErrorMessage = throwable.message ?: "Unable to remove ${book.title}."
-                    )
-                }
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            val job = downloadJobsMutex.withLock { downloadJobs.remove(book.id) }
-            if (job != null) {
-                job.cancel()
-                return@launch
-            }
-
             try {
-                repository.deleteDownload(book.id)
+                repository.setCollectionCompletion(
+                    collectionId = collection.id,
+                    isCompleted = !collection.isCompleted,
+                    refreshDetailIds = emptySet()
+                )
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
-                refreshState.value = refreshState.value.copy(
-                    lastErrorMessage = throwable.message ?: "Unable to remove ${book.title}."
-                )
+                postError(throwable.message ?: "Unable to update collection completion state.")
             }
         }
     }
 
-    private fun resumeInterruptedDownloads() {
-        val scheduler = downloadScheduler
-        if (scheduler != null) {
-            viewModelScope.launch {
-                try {
-                    repository.interruptedDownloadBookIds().forEach { bookId ->
-                        scheduler.enqueueDownload(bookId, restartInProgress = true)
-                    }
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (_: Throwable) {
-                    // Best-effort resume on startup.
-                }
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            repository.interruptedDownloadBookIds().forEach { bookId ->
-                downloadJobsMutex.withLock {
-                    if (downloadJobs.containsKey(bookId)) return@forEach
-                    downloadJobs[bookId] = launch {
-                        try {
-                            repository.downloadBook(bookId, restartInProgress = true)
-                        } catch (cancellation: CancellationException) {
-                            throw cancellation
-                        } catch (throwable: Throwable) {
-                            refreshState.value = refreshState.value.copy(
-                                lastErrorMessage = throwable.message ?: "Unable to resume a download."
-                            )
-                        } finally {
-                            downloadJobsMutex.withLock { downloadJobs.remove(bookId) }
-                        }
-                    }
-                }
-            }
-        }
+    private fun postError(message: String) {
+        refreshState.value = refreshState.value.copy(lastErrorMessage = message)
     }
 }
 
@@ -271,15 +211,27 @@ fun libraryViewModelFactory(
     repository: LibraryViewModelRepository,
     requiresReauth: Flow<Boolean> = flowOf(false),
     downloadScheduler: BookDownloadScheduler? = null,
-    isOnline: Flow<Boolean> = flowOf(true)
+    isOnline: Flow<Boolean> = flowOf(true),
+    settingsRepository: AppSettingsRepository? = null,
+    downloadController: BookDownloadController = BookDownloadController(repository, downloadScheduler)
 ): ViewModelProvider.Factory = viewModelFactory {
     initializer {
-        LibraryViewModel(repository, requiresReauth, downloadScheduler, isOnline)
+        LibraryViewModel(
+            repository = repository,
+            requiresReauth = requiresReauth,
+            downloadScheduler = downloadScheduler,
+            isOnline = isOnline,
+            settingsRepository = settingsRepository,
+            downloadController = downloadController
+        )
     }
 }
 
 data class LibraryUiState(
-    val books: List<LibraryBook> = emptyList(),
+    val shelfItems: List<LibraryShelfItem> = emptyList(),
+    val continueListening: List<LibraryBook> = emptyList(),
+    val hasCollections: Boolean = false,
+    val sortOrder: LibrarySortOrder = LibrarySortOrder.RecentlyPlayed,
     val isRefreshing: Boolean = false,
     val lastRefreshFailed: Boolean = false,
     val errorMessage: String? = null,
@@ -287,6 +239,11 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val requiresReauth: Boolean = false,
     val isOnline: Boolean = true
+)
+
+private data class LibraryControlsState(
+    val searchQuery: String = "",
+    val sortOrder: LibrarySortOrder = LibrarySortOrder.RecentlyPlayed
 )
 
 private data class RefreshState(
@@ -297,5 +254,6 @@ private data class RefreshState(
 
 private data class LocalLibraryState(
     val books: List<LibraryBook> = emptyList(),
+    val collections: List<LibraryCollection> = emptyList(),
     val hasLoaded: Boolean = false
 )

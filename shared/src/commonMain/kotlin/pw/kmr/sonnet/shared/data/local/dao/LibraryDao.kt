@@ -5,6 +5,8 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import pw.kmr.sonnet.shared.data.local.entity.CollectionEntity
+import pw.kmr.sonnet.shared.data.local.entity.CollectionItemEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadedBookEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadedChapterEntity
@@ -21,17 +23,50 @@ interface LibraryDao : PlaybackProgressDao {
     @Query("SELECT * FROM library_items ORDER BY title COLLATE NOCASE")
     fun observeLibraryItems(): Flow<List<LibraryItemEntity>>
 
+    @Query("SELECT * FROM library_items WHERE id IN (:bookIds)")
+    fun observeLibraryItemsByIds(bookIds: List<String>): Flow<List<LibraryItemEntity>>
+
+    @Query("SELECT * FROM collections ORDER BY name COLLATE NOCASE")
+    fun observeCollections(): Flow<List<CollectionEntity>>
+
+    @Query("SELECT * FROM collections WHERE id IN (:collectionIds)")
+    fun observeCollectionsByIds(collectionIds: List<String>): Flow<List<CollectionEntity>>
+
+    @Query("SELECT * FROM collections WHERE id = :collectionId")
+    fun observeCollection(collectionId: String): Flow<CollectionEntity?>
+
+    @Query("SELECT * FROM collections")
+    suspend fun allCollections(): List<CollectionEntity>
+
+    @Query("SELECT * FROM collections WHERE id IN (:collectionIds)")
+    suspend fun collectionsByIds(collectionIds: List<String>): List<CollectionEntity>
+
+    @Query("SELECT * FROM collection_items WHERE collectionId = :collectionId ORDER BY position ASC, sortOrder ASC, id ASC")
+    fun observeCollectionItems(collectionId: String): Flow<List<CollectionItemEntity>>
+
     @Query("SELECT * FROM library_items WHERE id = :bookId")
     suspend fun libraryItem(bookId: String): LibraryItemEntity?
 
     @Query("SELECT * FROM downloads")
     fun observeDownloads(): Flow<List<DownloadEntity>>
 
+    @Query("SELECT * FROM downloads WHERE libraryItemId IN (:bookIds)")
+    fun observeDownloadsByBookIds(bookIds: List<String>): Flow<List<DownloadEntity>>
+
     @Query("SELECT * FROM downloaded_books")
     fun observeDownloadedBooks(): Flow<List<DownloadedBookEntity>>
 
+    @Query("SELECT * FROM downloaded_books WHERE id IN (:bookIds)")
+    fun observeDownloadedBooksByIds(bookIds: List<String>): Flow<List<DownloadedBookEntity>>
+
     @Query("SELECT * FROM playback_progress")
     fun observePlaybackProgress(): Flow<List<PlaybackProgressEntity>>
+
+    @Query("SELECT * FROM playback_progress WHERE libraryItemId IN (:bookIds)")
+    fun observePlaybackProgressByBookIds(bookIds: List<String>): Flow<List<PlaybackProgressEntity>>
+
+    @Query("SELECT * FROM playback_progress")
+    suspend fun allPlaybackProgress(): List<PlaybackProgressEntity>
 
     @Query(
         """
@@ -42,6 +77,16 @@ interface LibraryDao : PlaybackProgressDao {
         """
     )
     fun observeDownloadedBookDurations(): Flow<List<DownloadedBookDuration>>
+
+    @Query(
+        """
+        SELECT bookId, SUM(CASE WHEN durationMs > 0 THEN durationMs ELSE 0 END) AS totalDurationMillis
+        FROM downloaded_chapters
+        WHERE bookId IN (:bookIds) AND durationMs IS NOT NULL AND durationMs > 0
+        GROUP BY bookId
+        """
+    )
+    fun observeDownloadedBookDurationsByBookIds(bookIds: List<String>): Flow<List<DownloadedBookDuration>>
 
     @Query("SELECT * FROM playback_progress WHERE libraryItemId = :bookId")
     override suspend fun playbackProgress(bookId: String): PlaybackProgressEntity?
@@ -58,7 +103,15 @@ interface LibraryDao : PlaybackProgressDao {
     @Query("DELETE FROM playback_progress WHERE libraryItemId = :bookId")
     suspend fun deletePlaybackProgress(bookId: String)
 
-    @Query("UPDATE library_items SET isCompleted = :isCompleted, updatedAtEpochMillis = :updatedAtEpochMillis WHERE id = :bookId")
+    @Query(
+        """
+        UPDATE library_items
+        SET isCompleted = :isCompleted,
+            progressPercent = CASE WHEN :isCompleted THEN 100 ELSE 0 END,
+            updatedAtEpochMillis = :updatedAtEpochMillis
+        WHERE id = :bookId
+        """
+    )
     suspend fun updateLibraryItemCompletion(bookId: String, isCompleted: Boolean, updatedAtEpochMillis: Long)
 
     @Query("UPDATE downloaded_books SET isCompleted = :isCompleted WHERE id = :bookId")
@@ -160,6 +213,76 @@ interface LibraryDao : PlaybackProgressDao {
         deleteDownload(bookId)
     }
 
+    @Upsert
+    suspend fun upsertCollections(collections: List<CollectionEntity>)
+
+    @Query("DELETE FROM collections WHERE id = :collectionId")
+    suspend fun deleteCollection(collectionId: String)
+
+    @Query("DELETE FROM collection_items WHERE collectionId = :collectionId")
+    suspend fun deleteCollectionItems(collectionId: String)
+
+    @Upsert
+    suspend fun upsertCollectionItems(items: List<CollectionItemEntity>)
+
+    @Transaction
+    suspend fun syncCollections(collections: List<CollectionEntity>) {
+        val existingById = allCollections().associateBy { it.id }
+        val incomingIds = collections.mapTo(mutableSetOf()) { it.id }
+        val staleIds = existingById.keys.filterNot { it in incomingIds }
+        staleIds.forEach { staleId ->
+            deleteCollectionItems(staleId)
+            deleteCollection(staleId)
+        }
+        if (collections.isNotEmpty()) {
+            val merged = collections.map { incoming ->
+                val existing = existingById[incoming.id]
+                incoming.copy(
+                    nextBookId = incoming.nextBookId ?: existing?.nextBookId,
+                    detailSyncedAtEpochMillis = incoming.detailSyncedAtEpochMillis
+                        ?: existing?.detailSyncedAtEpochMillis
+                )
+            }
+            upsertCollections(merged)
+        }
+    }
+
+    @Transaction
+    suspend fun replaceCollectionDetail(
+        collection: CollectionEntity,
+        childCollections: List<CollectionEntity>,
+        books: List<LibraryItemEntity>,
+        items: List<CollectionItemEntity>
+    ) {
+        val existingById = if (childCollections.isEmpty()) {
+            emptyMap()
+        } else {
+            collectionsByIds(childCollections.map { it.id }).associateBy { it.id }
+        }
+        val mergedChildren = childCollections.map { child ->
+            val existing = existingById[child.id]
+            child.copy(
+                nextBookId = child.nextBookId ?: existing?.nextBookId,
+                detailSyncedAtEpochMillis = child.detailSyncedAtEpochMillis
+                    ?: existing?.detailSyncedAtEpochMillis
+            )
+        }
+        upsertCollections(listOf(collection) + mergedChildren)
+        if (books.isNotEmpty()) {
+            upsertLibraryItems(books)
+        }
+        deleteCollectionItems(collection.id)
+        if (items.isNotEmpty()) {
+            upsertCollectionItems(items)
+        }
+    }
+
+    @Query("DELETE FROM collection_items")
+    suspend fun deleteAllCollectionItems()
+
+    @Query("DELETE FROM collections")
+    suspend fun deleteAllCollections()
+
     @Query("DELETE FROM playback_progress")
     suspend fun deleteAllPlaybackProgress()
 
@@ -177,6 +300,8 @@ interface LibraryDao : PlaybackProgressDao {
 
     @Transaction
     suspend fun clearLibraryData() {
+        deleteAllCollectionItems()
+        deleteAllCollections()
         deleteAllPlaybackProgress()
         deleteAllDownloadedChapters()
         deleteAllDownloadedBooks()

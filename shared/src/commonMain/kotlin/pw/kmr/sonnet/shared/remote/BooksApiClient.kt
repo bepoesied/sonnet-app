@@ -21,6 +21,8 @@ import pw.kmr.sonnet.shared.auth.AuthSessionManager
 import pw.kmr.sonnet.shared.library.FileDownloadResult
 import pw.kmr.sonnet.shared.model.BookDetail
 import pw.kmr.sonnet.shared.model.BookSummary
+import pw.kmr.sonnet.shared.model.CollectionDetail
+import pw.kmr.sonnet.shared.model.CollectionSummary
 import pw.kmr.sonnet.shared.model.RemoteProgress
 import kotlin.time.Instant
 
@@ -28,6 +30,14 @@ interface BooksRemoteDataSource : ProgressSyncRemoteDataSource {
     suspend fun books(): List<BookSummary>
 
     suspend fun book(bookId: String): BookDetail
+
+    suspend fun collections(): List<CollectionSummary>
+
+    suspend fun collection(collectionId: String): CollectionDetail
+
+    suspend fun markCollectionComplete(collectionId: String)
+
+    suspend fun markCollectionIncomplete(collectionId: String)
 
     suspend fun download(url: String, targetPath: Path, fileSystem: FileSystem): FileDownloadResult
 }
@@ -48,6 +58,39 @@ class BooksApiClient(
         }
         .requireBody<BookDetailDto>()
         .toModel()
+
+    suspend fun collections(serverUrl: String, accessToken: String): List<CollectionSummary> = apiClient.httpClient
+        .get(serverUrl.apiUrl("collections")) {
+            bearerAuth(accessToken)
+        }
+        .requireBody<List<CollectionSummaryDto>>()
+        .map(CollectionSummaryDto::toModel)
+
+    suspend fun collection(serverUrl: String, accessToken: String, collectionId: String): CollectionDetail =
+        apiClient.httpClient
+            .get(serverUrl.apiUrl("collections/$collectionId")) {
+                bearerAuth(accessToken)
+            }
+            .requireBody<CollectionDetailDto>()
+            .toModel()
+
+    suspend fun markCollectionComplete(serverUrl: String, accessToken: String, collectionId: String) {
+        updateCollectionCompletion(
+            serverUrl = serverUrl,
+            accessToken = accessToken,
+            collectionId = collectionId,
+            complete = true
+        )
+    }
+
+    suspend fun markCollectionIncomplete(serverUrl: String, accessToken: String, collectionId: String) {
+        updateCollectionCompletion(
+            serverUrl = serverUrl,
+            accessToken = accessToken,
+            collectionId = collectionId,
+            complete = false
+        )
+    }
 
     suspend fun progress(serverUrl: String, accessToken: String, bookId: String): RemoteProgress = apiClient.httpClient
         .get(serverUrl.apiUrl("books/$bookId/progress")) {
@@ -133,6 +176,18 @@ class BooksApiClient(
             bearerAuth(accessToken)
         }.requireSuccess()
     }
+
+    private suspend fun updateCollectionCompletion(
+        serverUrl: String,
+        accessToken: String,
+        collectionId: String,
+        complete: Boolean
+    ) {
+        val path = if (complete) "collections/$collectionId/complete" else "collections/$collectionId/incomplete"
+        apiClient.httpClient.put(serverUrl.apiUrl(path)) {
+            bearerAuth(accessToken)
+        }.requireSuccess()
+    }
 }
 
 class AuthenticatedBooksApiClient(
@@ -145,6 +200,22 @@ class AuthenticatedBooksApiClient(
 
     override suspend fun book(bookId: String): BookDetail = withAuth { session ->
         booksApiClient.book(session.serverUrl, session.accessToken, bookId)
+    }
+
+    override suspend fun collections(): List<CollectionSummary> = withAuth { session ->
+        booksApiClient.collections(session.serverUrl, session.accessToken)
+    }
+
+    override suspend fun collection(collectionId: String): CollectionDetail = withAuth { session ->
+        booksApiClient.collection(session.serverUrl, session.accessToken, collectionId)
+    }
+
+    override suspend fun markCollectionComplete(collectionId: String) = withAuth { session ->
+        booksApiClient.markCollectionComplete(session.serverUrl, session.accessToken, collectionId)
+    }
+
+    override suspend fun markCollectionIncomplete(collectionId: String) = withAuth { session ->
+        booksApiClient.markCollectionIncomplete(session.serverUrl, session.accessToken, collectionId)
     }
 
     override suspend fun progress(bookId: String): RemoteProgress = withAuth { session ->

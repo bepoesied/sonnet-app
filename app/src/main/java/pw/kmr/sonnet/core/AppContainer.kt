@@ -17,6 +17,7 @@ import pw.kmr.sonnet.shared.data.local.dao.PlaybackProgressDao
 import pw.kmr.sonnet.shared.data.local.getSonnetDatabaseBuilder
 import pw.kmr.sonnet.shared.data.preferences.AppSettingsRepository
 import pw.kmr.sonnet.shared.data.preferences.createAppSettingsDataStore
+import pw.kmr.sonnet.shared.library.BookDownloadController
 import pw.kmr.sonnet.shared.library.BookDownloadScheduler
 import pw.kmr.sonnet.shared.library.LibraryRepository
 import pw.kmr.sonnet.shared.library.libraryDownloadDirectory
@@ -111,6 +112,14 @@ class AppContainer(context: Context) {
         )
     }
 
+    private val bookDownloadControllerDelegate = lazy {
+        BookDownloadController(
+            repository = libraryRepository,
+            downloadScheduler = bookDownloadScheduler
+        )
+    }
+    val bookDownloadController: BookDownloadController by bookDownloadControllerDelegate
+
     val loginRepository: LoginRepository by lazy {
         LoginRepository(
             authApiClient = authApiClient,
@@ -167,6 +176,9 @@ class AppContainer(context: Context) {
     }
 
     fun dispose() {
+        if (bookDownloadControllerDelegate.isInitialized()) {
+            bookDownloadController.dispose()
+        }
         if (syncCoordinatorDelegate.isInitialized()) {
             syncCoordinator.dispose()
         }

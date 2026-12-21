@@ -17,8 +17,12 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlin.time.Instant
 import pw.kmr.sonnet.shared.model.BookChapter
+import pw.kmr.sonnet.shared.model.BookCollectionMembership
 import pw.kmr.sonnet.shared.model.BookDetail
 import pw.kmr.sonnet.shared.model.BookSummary
+import pw.kmr.sonnet.shared.model.CollectionDetail
+import pw.kmr.sonnet.shared.model.CollectionDetailItem
+import pw.kmr.sonnet.shared.model.CollectionSummary
 import pw.kmr.sonnet.shared.model.LoginResponse
 import pw.kmr.sonnet.shared.model.RemoteProgress
 import pw.kmr.sonnet.shared.model.SonnetUser
@@ -58,13 +62,35 @@ internal data class SonnetUserDto(
 )
 
 @Serializable
+internal data class BookCollectionMembershipDto(
+    @Serializable(with = StringIdSerializer::class)
+    val id: String,
+    val name: String,
+    val sequence: String? = null,
+    @SerialName("sort_order") val sortOrder: Double? = null
+)
+
+@Serializable
 internal data class BookSummaryDto(
     @Serializable(with = StringIdSerializer::class)
     val id: String,
     val title: String,
+    val subtitle: String? = null,
     val author: String? = null,
+    val narrator: String? = null,
+    val description: String? = null,
+    @SerialName("published_year") val publishedYear: Int? = null,
+    val publisher: String? = null,
+    val asin: String? = null,
+    val isbn: String? = null,
+    val language: String? = null,
+    val genres: List<String> = emptyList(),
     @SerialName("cover_url") val coverUrl: String? = null,
-    @SerialName("is_completed") val isCompleted: Boolean = false
+    @SerialName("is_completed") val isCompleted: Boolean = false,
+    @SerialName("progress_percent") val progressPercent: Int = 0,
+    @SerialName("last_played_at") val lastPlayedAt: String? = null,
+    @SerialName("inserted_at") val insertedAt: String? = null,
+    val collections: List<BookCollectionMembershipDto> = emptyList()
 )
 
 @Serializable
@@ -72,12 +98,78 @@ internal data class BookDetailDto(
     @Serializable(with = StringIdSerializer::class)
     val id: String,
     val title: String,
+    val subtitle: String? = null,
     val author: String? = null,
     val narrator: String? = null,
     val description: String? = null,
+    @SerialName("published_year") val publishedYear: Int? = null,
+    val publisher: String? = null,
+    val asin: String? = null,
+    val isbn: String? = null,
+    val language: String? = null,
+    val genres: List<String> = emptyList(),
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("is_completed") val isCompleted: Boolean = false,
+    @SerialName("progress_percent") val progressPercent: Int = 0,
+    @SerialName("last_played_at") val lastPlayedAt: String? = null,
+    @SerialName("inserted_at") val insertedAt: String? = null,
+    val collections: List<BookCollectionMembershipDto> = emptyList(),
     val chapters: List<BookChapterDto>
+)
+
+@Serializable
+internal data class CollectionSummaryDto(
+    @Serializable(with = StringIdSerializer::class)
+    val id: String,
+    val name: String,
+    val author: String? = null,
+    val description: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("preview_cover_urls") val previewCoverUrls: List<String> = emptyList(),
+    @SerialName("parent_collection_ids")
+    val parentCollectionIds: List<@Serializable(with = StringIdSerializer::class) String> = emptyList(),
+    @SerialName("is_top_level") val isTopLevel: Boolean? = null,
+    @SerialName("item_count") val itemCount: Int = 0,
+    @SerialName("book_count") val bookCount: Int = 0,
+    @SerialName("completed_count") val completedCount: Int = 0,
+    @SerialName("is_completed") val isCompleted: Boolean = false,
+    @SerialName("inserted_at") val insertedAt: String? = null,
+    @SerialName("last_played_at") val lastPlayedAt: String? = null
+)
+
+@Serializable
+internal data class CollectionDetailDto(
+    @Serializable(with = StringIdSerializer::class)
+    val id: String,
+    val name: String,
+    val author: String? = null,
+    val description: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("preview_cover_urls") val previewCoverUrls: List<String> = emptyList(),
+    @SerialName("parent_collection_ids")
+    val parentCollectionIds: List<@Serializable(with = StringIdSerializer::class) String> = emptyList(),
+    @SerialName("is_top_level") val isTopLevel: Boolean? = null,
+    @SerialName("item_count") val itemCount: Int = 0,
+    @SerialName("book_count") val bookCount: Int = 0,
+    @SerialName("completed_count") val completedCount: Int = 0,
+    @SerialName("is_completed") val isCompleted: Boolean = false,
+    @SerialName("inserted_at") val insertedAt: String? = null,
+    @SerialName("last_played_at") val lastPlayedAt: String? = null,
+    @Serializable(with = NullableStringIdSerializer::class)
+    @SerialName("next_book_id") val nextBookId: String? = null,
+    val items: List<CollectionItemDto> = emptyList()
+)
+
+@Serializable
+internal data class CollectionItemDto(
+    @Serializable(with = StringIdSerializer::class)
+    val id: String,
+    val type: String,
+    val position: Int = 0,
+    val sequence: String? = null,
+    @SerialName("sort_order") val sortOrder: Double? = null,
+    val collection: CollectionSummaryDto? = null,
+    val book: BookSummaryDto? = null
 )
 
 @Serializable
@@ -129,12 +221,32 @@ internal fun SonnetUserDto.toModel(): SonnetUser = SonnetUser(
     avatarUrl = avatarUrl.normalizedOptional()
 )
 
+internal fun BookCollectionMembershipDto.toModel(): BookCollectionMembership = BookCollectionMembership(
+    id = id,
+    name = name,
+    sequence = sequence.normalizedOptional(),
+    sortOrder = sortOrder
+)
+
 internal fun BookSummaryDto.toModel(): BookSummary = BookSummary(
     id = id,
     title = title,
     author = author.normalizedOptional(),
     coverUrl = coverUrl.normalizedOptional(),
-    isCompleted = isCompleted
+    isCompleted = isCompleted,
+    subtitle = subtitle.normalizedOptional(),
+    narrator = narrator.normalizedOptional(),
+    description = description.normalizedOptional(),
+    publishedYear = publishedYear,
+    publisher = publisher.normalizedOptional(),
+    asin = asin.normalizedOptional(),
+    isbn = isbn.normalizedOptional(),
+    language = language.normalizedOptional(),
+    genres = genres.mapNotNull { it.normalizedOptional() },
+    progressPercent = progressPercent.coerceIn(0, 100),
+    lastPlayedAtEpochMillis = lastPlayedAt.parseEpochMillisOrNull(),
+    insertedAtEpochMillis = insertedAt.parseEpochMillisOrNull(),
+    collections = collections.map(BookCollectionMembershipDto::toModel)
 )
 
 internal fun BookDetailDto.toModel(): BookDetail = BookDetail(
@@ -145,8 +257,84 @@ internal fun BookDetailDto.toModel(): BookDetail = BookDetail(
     description = description.normalizedOptional(),
     coverUrl = coverUrl.normalizedOptional(),
     isCompleted = isCompleted,
-    chapters = chapters.map(BookChapterDto::toModel)
+    chapters = chapters.map(BookChapterDto::toModel),
+    subtitle = subtitle.normalizedOptional(),
+    publishedYear = publishedYear,
+    publisher = publisher.normalizedOptional(),
+    asin = asin.normalizedOptional(),
+    isbn = isbn.normalizedOptional(),
+    language = language.normalizedOptional(),
+    genres = genres.mapNotNull { it.normalizedOptional() },
+    progressPercent = progressPercent.coerceIn(0, 100),
+    lastPlayedAtEpochMillis = lastPlayedAt.parseEpochMillisOrNull(),
+    insertedAtEpochMillis = insertedAt.parseEpochMillisOrNull(),
+    collections = collections.map(BookCollectionMembershipDto::toModel)
 )
+
+internal fun CollectionSummaryDto.toModel(): CollectionSummary = CollectionSummary(
+    id = id,
+    name = name,
+    author = author.normalizedOptional(),
+    description = description.normalizedOptional(),
+    coverUrl = coverUrl.normalizedOptional(),
+    previewCoverUrls = previewCoverUrls.mapNotNull { it.normalizedOptional() },
+    parentCollectionIds = parentCollectionIds,
+    isTopLevel = isTopLevel ?: parentCollectionIds.isEmpty(),
+    itemCount = itemCount.coerceAtLeast(0),
+    bookCount = bookCount.coerceAtLeast(0),
+    completedCount = completedCount.coerceAtLeast(0),
+    isCompleted = isCompleted,
+    insertedAtEpochMillis = insertedAt.parseEpochMillisOrNull(),
+    lastPlayedAtEpochMillis = lastPlayedAt.parseEpochMillisOrNull()
+)
+
+internal fun CollectionDetailDto.toModel(): CollectionDetail {
+    val summary = CollectionSummary(
+        id = id,
+        name = name,
+        author = author.normalizedOptional(),
+        description = description.normalizedOptional(),
+        coverUrl = coverUrl.normalizedOptional(),
+        previewCoverUrls = previewCoverUrls.mapNotNull { it.normalizedOptional() },
+        parentCollectionIds = parentCollectionIds,
+        isTopLevel = isTopLevel ?: parentCollectionIds.isEmpty(),
+        itemCount = itemCount.coerceAtLeast(0),
+        bookCount = bookCount.coerceAtLeast(0),
+        completedCount = completedCount.coerceAtLeast(0),
+        isCompleted = isCompleted,
+        insertedAtEpochMillis = insertedAt.parseEpochMillisOrNull(),
+        lastPlayedAtEpochMillis = lastPlayedAt.parseEpochMillisOrNull()
+    )
+    return CollectionDetail(
+        summary = summary,
+        nextBookId = nextBookId,
+        items = items.mapNotNull(CollectionItemDto::toModelOrNull)
+    )
+}
+
+internal fun CollectionItemDto.toModelOrNull(): CollectionDetailItem? = when (type) {
+    "collection" -> collection?.let { child ->
+        CollectionDetailItem.SubCollectionItem(
+            id = id,
+            position = position,
+            sequence = sequence.normalizedOptional(),
+            sortOrder = sortOrder,
+            collection = child.toModel()
+        )
+    }
+
+    "book" -> book?.let { childBook ->
+        CollectionDetailItem.BookItem(
+            id = id,
+            position = position,
+            sequence = sequence.normalizedOptional(),
+            sortOrder = sortOrder,
+            book = childBook.toModel()
+        )
+    }
+
+    else -> null
+}
 
 internal fun BookChapterDto.toModel(): BookChapter = BookChapter(
     id = id,
@@ -162,12 +350,13 @@ internal fun BookChapterDto.toModel(): BookChapter = BookChapter(
 internal fun RemoteProgressDto.toModel(): RemoteProgress = RemoteProgress(
     chapterId = chapterId,
     offsetMillis = offsetMillis,
-    updatedAtEpochMillis = updatedAt
-        .normalizedOptional()
-        ?.let { value -> runCatching { Instant.parse(value).toEpochMilliseconds() }.getOrNull() }
-        ?: 0L,
+    updatedAtEpochMillis = updatedAt.parseEpochMillisOrNull() ?: 0L,
     isCompleted = isCompleted
 )
+
+private fun String?.parseEpochMillisOrNull(): Long? = this
+    .normalizedOptional()
+    ?.let { value -> runCatching { Instant.parse(value).toEpochMilliseconds() }.getOrNull() }
 
 private fun String?.normalizedOptional(): String? = this?.takeUnless { it.isBlank() || it == "null" }
 
