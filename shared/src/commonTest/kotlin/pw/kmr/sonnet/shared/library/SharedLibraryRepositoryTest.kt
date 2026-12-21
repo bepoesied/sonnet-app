@@ -10,6 +10,8 @@ import pw.kmr.sonnet.shared.data.local.entity.LibraryItemEntity
 import pw.kmr.sonnet.shared.data.local.entity.PlaybackProgressEntity
 import pw.kmr.sonnet.shared.model.BookDetail
 import pw.kmr.sonnet.shared.model.BookSummary
+import pw.kmr.sonnet.shared.model.CollectionDetail
+import pw.kmr.sonnet.shared.model.CollectionSummary
 import pw.kmr.sonnet.shared.model.DownloadStatus
 import pw.kmr.sonnet.shared.model.LibraryBook
 import pw.kmr.sonnet.shared.model.RemoteProgress
@@ -230,6 +232,16 @@ internal class FakeBooksRemoteDataSource(
     override suspend fun books(): List<BookSummary> = onBooks()
 
     override suspend fun book(bookId: String): BookDetail = onBook(bookId)
+
+    override suspend fun collections(): List<CollectionSummary> = emptyList()
+
+    override suspend fun collection(collectionId: String): CollectionDetail {
+        throw ApiException(404, "Collection not found")
+    }
+
+    override suspend fun markCollectionComplete(collectionId: String) = Unit
+
+    override suspend fun markCollectionIncomplete(collectionId: String) = Unit
 
     override suspend fun download(url: String, targetPath: Path, fileSystem: FileSystem): FileDownloadResult =
         onDownload(url, targetPath, fileSystem)

@@ -1,5 +1,6 @@
 package pw.kmr.sonnet
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,7 @@ import pw.kmr.sonnet.library.downloadProgress
 import pw.kmr.sonnet.shared.library.LibraryUiState
 import pw.kmr.sonnet.shared.model.DownloadStatus
 import pw.kmr.sonnet.shared.model.LibraryBook
+import pw.kmr.sonnet.shared.model.LibraryShelfItem
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -36,7 +38,7 @@ class LibraryRouteTest {
         var uiState by mutableStateOf(
             LibraryUiState(
                 initialLoadComplete = true,
-                books = emptyList(),
+                shelfItems = emptyList(),
                 lastRefreshFailed = true,
                 isOnline = true
             )
@@ -78,7 +80,7 @@ class LibraryRouteTest {
         var uiState by mutableStateOf(
             LibraryUiState(
                 initialLoadComplete = false,
-                books = emptyList(),
+                shelfItems = emptyList(),
                 searchQuery = ""
             )
         )
@@ -106,7 +108,7 @@ class LibraryRouteTest {
             uiState = uiState.copy(
                 initialLoadComplete = true,
                 isRefreshing = true,
-                books = emptyList()
+                shelfItems = emptyList()
             )
         }
         composeRule.waitForIdle()
@@ -124,7 +126,7 @@ class LibraryRouteTest {
                 LibraryScreen(
                     uiState = LibraryUiState(
                         initialLoadComplete = true,
-                        books = listOf(sampleBook(downloadStatus = DownloadStatus.Downloaded))
+                        shelfItems = listOf(LibraryShelfItem.BookEntry(sampleBook(downloadStatus = DownloadStatus.Downloaded)))
                     ),
                     onRefresh = {},
                     onClearError = {},
@@ -150,6 +152,39 @@ class LibraryRouteTest {
         composeRule.onAllNodesWithText("Log out").onLast().performClick()
 
         composeRule.runOnIdle { assertEquals(1, logoutClicks) }
+    }
+
+    @Test
+    fun backPressClearsActiveSearchQuery() {
+        var uiState by mutableStateOf(
+            LibraryUiState(
+                initialLoadComplete = true,
+                searchQuery = "Dune",
+                shelfItems = emptyList()
+            )
+        )
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+
+        composeRule.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            MaterialTheme {
+                LibraryScreen(
+                    uiState = uiState,
+                    onRefresh = {},
+                    onClearError = {},
+                    onSearchQueryChange = { query -> uiState = uiState.copy(searchQuery = query) },
+                    onOpenPlayer = {},
+                    onCompletionAction = {},
+                    onDownloadAction = {},
+                    onLogout = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Dune").assertIsDisplayed()
+        composeRule.runOnIdle { backDispatcher?.onBackPressed() }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertEquals("", uiState.searchQuery) }
     }
 
     @Test

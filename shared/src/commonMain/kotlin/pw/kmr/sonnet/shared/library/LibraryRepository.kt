@@ -14,6 +14,8 @@ import pw.kmr.sonnet.shared.data.local.dao.LibraryDao
 import pw.kmr.sonnet.shared.data.local.entity.DownloadEntity
 import pw.kmr.sonnet.shared.data.local.entity.DownloadedChapterEntity
 import pw.kmr.sonnet.shared.model.LibraryBook
+import pw.kmr.sonnet.shared.model.LibraryCollection
+import pw.kmr.sonnet.shared.model.ProjectedCollectionDetail
 import pw.kmr.sonnet.shared.playback.PlaybackBookRepository
 import pw.kmr.sonnet.shared.remote.ApiException
 import pw.kmr.sonnet.shared.remote.BooksRemoteDataSource
@@ -44,6 +46,11 @@ class LibraryRepository(
 
     override val libraryItems: Flow<List<LibraryBook>> = sharedRepository.libraryItems
 
+    override val collections: Flow<List<LibraryCollection>> = sharedRepository.collections
+
+    override fun observeCollectionDetail(collectionId: String): Flow<ProjectedCollectionDetail?> =
+        sharedRepository.observeCollectionDetail(collectionId)
+
     /**
      * A refresh is a best-effort cache update. Keep its entire network-to-database path off the
      * main dispatcher so a slow or stalled connection cannot prevent Room-backed UI state from
@@ -51,6 +58,21 @@ class LibraryRepository(
      */
     override suspend fun refresh() = withContext(ioDispatcher) {
         sharedRepository.refresh()
+    }
+
+    override suspend fun refreshCollection(collectionId: String) = withContext(ioDispatcher) {
+        validateId(collectionId)
+        sharedRepository.refreshCollection(collectionId)
+    }
+
+    override suspend fun setCollectionCompletion(
+        collectionId: String,
+        isCompleted: Boolean,
+        refreshDetailIds: Set<String>
+    ) = withContext(ioDispatcher) {
+        validateId(collectionId)
+        refreshDetailIds.forEach(::validateId)
+        sharedRepository.setCollectionCompletion(collectionId, isCompleted, refreshDetailIds)
     }
 
     override suspend fun interruptedDownloadBookIds(): List<String> = withContext(ioDispatcher) {

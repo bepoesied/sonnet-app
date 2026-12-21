@@ -3,6 +3,11 @@ package pw.kmr.sonnet.core.ui
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +51,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import pw.kmr.sonnet.auth.LoginRoute
 import pw.kmr.sonnet.core.AppContainer
+import pw.kmr.sonnet.library.CollectionDetailRoute
 import pw.kmr.sonnet.library.LibraryRoute
 import pw.kmr.sonnet.player.PlayerRoute
 import pw.kmr.sonnet.shared.core.AppUiState
@@ -156,6 +162,15 @@ private fun AppNavHost(
                 backStack.removeLastOrNull()
             }
         },
+        transitionSpec = {
+            fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(200))
+        },
+        popTransitionSpec = {
+            fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(200))
+        },
+        predictivePopTransitionSpec = {
+            fadeIn(animationSpec = tween(240)) togetherWith fadeOut(animationSpec = tween(200))
+        },
         modifier = modifier.fillMaxSize()
     )
 }
@@ -240,25 +255,19 @@ private fun LibraryWithPlayer(
         }
     }
 
-    PredictiveBackHandler(enabled = playerDestination != null && !dialogVisible && !isClosing) { progress ->
-        if (isClosing || playerDestination == null) return@PredictiveBackHandler
-        var completed = false
-        val startingExpansion = expansion.value
-        try {
-            progress.collect { event ->
-                expansion.snapTo(startingExpansion * (1f - event.progress.coerceIn(0f, 1f)))
+    val libraryBackStack = rememberNavBackStack(LibraryRootKey)
+
+    fun openCollection(collectionId: String) {
+        val key = CollectionDetailKey(collectionId = collectionId)
+        if (libraryBackStack.lastOrNull() == key) return
+        val existingIndex = libraryBackStack.indexOf(key)
+        if (existingIndex >= 0) {
+            while (libraryBackStack.size > existingIndex + 1) {
+                libraryBackStack.removeLastOrNull()
             }
-            completed = true
-            isClosing = true
-            expansion.animateTo(0f, animationSpec = tween(220))
-            playerDestination = null
-            isClosing = false
-        } catch (_: CancellationException) {
-            if (!completed) {
-                // The gesture coroutine is cancelled on abort; restore in the composition scope.
-                scope.launch { expansion.animateTo(1f, animationSpec = tween(220)) }
-            }
+            return
         }
+        libraryBackStack.add(key)
     }
 
     // Scaffold measures the bottom bar before the body, so library padding is always its exact
@@ -286,24 +295,129 @@ private fun LibraryWithPlayer(
             }
         }
     ) { contentPadding ->
+        // Apply live bottom-bar padding and semantics clearing on NavDisplay itself rather than
+        // capturing them inside rememberDecoratedNavEntries (which caches entries per backStack).
+        val navContentModifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = contentPadding.calculateBottomPadding())
+            .consumeWindowInsets(contentPadding)
+            .then(if (playerDestination != null) Modifier.clearAndSetSemantics {} else Modifier)
+
+        val libraryProvider = entryProvider {
+            entry<LibraryRootKey> {
+                LibraryRoute(
+                    repository = appContainer.libraryRepository,
+                    onOpenPlayer = { book -> openPlayer(PlayerDestination(book.id, book.isDownloaded)) },
+                    onOpenCollection = { collection -> openCollection(collection.id) },
+                    onLogout = onLogout,
+                    onReauthenticate = onReauthenticate,
+                    requiresReauth = appContainer.authSessionManager.requiresLogin,
+                    isOnline = appContainer.networkMonitor.isOnline,
+                    downloadScheduler = appContainer.bookDownloadScheduler,
+                    settingsRepository = appContainer.settingsRepository,
+                    downloadController = appContainer.bookDownloadController,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            entry<CollectionDetailKey> { key ->
+                CollectionDetailRoute(
+                    collectionId = key.collectionId,
+                    repository = appContainer.libraryRepository,
+                    onBack = {
+                        if (libraryBackStack.size > 1) {
+                            libraryBackStack.removeLastOrNull()
+                        }
+                    },
+                    onOpenPlayer = { book -> openPlayer(PlayerDestination(book.id, book.isDownloaded)) },
+                    onOpenCollection = { collection -> openCollection(collection.id) },
+                    onReauthenticate = onReauthenticate,
+                    requiresReauth = appContainer.authSessionManager.requiresLogin,
+                    isOnline = appContainer.networkMonitor.isOnline,
+                    downloadScheduler = appContainer.bookDownloadScheduler,
+                    downloadController = appContainer.bookDownloadController,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        val libraryEntries = rememberDecoratedNavEntries(
+            backStack = libraryBackStack,
+            entryDecorators = listOf(
+                rememberSaveableStateHolderNavEntryDecorator(),
+                rememberViewModelStoreNavEntryDecorator()
+            ),
+            entryProvider = libraryProvider
+        )
+
         Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            LibraryRoute(
-                repository = appContainer.libraryRepository,
-                onOpenPlayer = { book -> openPlayer(PlayerDestination(book.id, book.isDownloaded)) },
-                onLogout = onLogout,
-                onReauthenticate = onReauthenticate,
-                requiresReauth = appContainer.authSessionManager.requiresLogin,
-                isOnline = appContainer.networkMonitor.isOnline,
-                downloadScheduler = appContainer.bookDownloadScheduler,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = contentPadding.calculateBottomPadding())
-                    .consumeWindowInsets(contentPadding)
-                    .then(if (playerDestination != null) Modifier.clearAndSetSemantics {} else Modifier)
+            NavDisplay(
+                entries = libraryEntries,
+                onBack = {
+                    if (libraryBackStack.size > 1) {
+                        libraryBackStack.removeLastOrNull()
+                    }
+                },
+                transitionSpec = {
+                    slideInHorizontally(
+                        initialOffsetX = { it / 4 },
+                        animationSpec = tween(260)
+                    ) + fadeIn(animationSpec = tween(260)) togetherWith
+                        slideOutHorizontally(
+                            targetOffsetX = { -it / 8 },
+                            animationSpec = tween(260)
+                        ) + fadeOut(animationSpec = tween(180))
+                },
+                popTransitionSpec = {
+                    slideInHorizontally(
+                        initialOffsetX = { -it / 8 },
+                        animationSpec = tween(240)
+                    ) + fadeIn(animationSpec = tween(240)) togetherWith
+                        slideOutHorizontally(
+                            targetOffsetX = { it / 4 },
+                            animationSpec = tween(240)
+                        ) + fadeOut(animationSpec = tween(180))
+                },
+                predictivePopTransitionSpec = {
+                    slideInHorizontally(
+                        initialOffsetX = { -it / 8 },
+                        animationSpec = tween(240)
+                    ) + fadeIn(animationSpec = tween(240)) togetherWith
+                        slideOutHorizontally(
+                            targetOffsetX = { it / 3 },
+                            animationSpec = tween(240)
+                        ) + fadeOut(animationSpec = tween(200))
+                },
+                modifier = navContentModifier
             )
 
             val destination = playerDestination
             if (destination != null) {
+                // Registered after NavDisplay so LIFO back dispatch closes the player sheet
+                // instead of popping a CollectionDetailKey underneath it. Kept enabled while
+                // closing so back presses during the close animation cannot leak to NavDisplay.
+                PredictiveBackHandler(enabled = !dialogVisible) { progress ->
+                    if (isClosing || playerDestination == null) {
+                        progress.collect {}
+                        return@PredictiveBackHandler
+                    }
+                    var completed = false
+                    val startingExpansion = expansion.value
+                    try {
+                        progress.collect { event ->
+                            expansion.snapTo(startingExpansion * (1f - event.progress.coerceIn(0f, 1f)))
+                        }
+                        completed = true
+                        isClosing = true
+                        expansion.animateTo(0f, animationSpec = tween(220))
+                        playerDestination = null
+                        isClosing = false
+                    } catch (_: CancellationException) {
+                        if (!completed) {
+                            // The gesture coroutine is cancelled on abort; restore in the composition scope.
+                            scope.launch { expansion.animateTo(1f, animationSpec = tween(220)) }
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -14,7 +14,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import pw.kmr.sonnet.shared.model.CollectionDetailItem
 
 class SharedApiClientTest {
     @Test
@@ -194,5 +196,244 @@ class SharedApiClientTest {
         assertFalse(authApiClient.isAuthFailureError(ApiException(404, "not found")))
         assertFalse(authApiClient.isAuthFailureError(ApiException(500, "server error")))
         assertFalse(authApiClient.isAuthFailureError(IllegalStateException("offline")))
+    }
+
+    @Test
+    fun `books endpoint parses extended metadata, progress, timestamps, and collection memberships`() = runTest {
+        val booksApiClient = BooksApiClient(
+            SonnetApiClient(
+                MockEngine {
+                    respond(
+                        content = """
+                            [
+                              {
+                                "id": 1,
+                                "title": "The Way of Kings",
+                                "subtitle": "Book One of the Stormlight Archive",
+                                "author": "Brandon Sanderson",
+                                "narrator": "Michael Kramer",
+                                "description": "Roshar",
+                                "published_year": 2010,
+                                "publisher": "Tor",
+                                "asin": "B003ZWFO7E",
+                                "isbn": "9780765326355",
+                                "language": "English",
+                                "genres": ["Fantasy", "Epic"],
+                                "cover_url": "https://storage.test/wok.jpg",
+                                "is_completed": false,
+                                "progress_percent": 42,
+                                "last_played_at": "2026-05-15T12:00:00Z",
+                                "inserted_at": "2026-05-01T08:30:00Z",
+                                "collections": [
+                                  {
+                                    "id": 4,
+                                    "name": "The Stormlight Archive",
+                                    "sequence": "1",
+                                    "sort_order": 1.0
+                                  }
+                                ]
+                              },
+                              {
+                                "id": 2,
+                                "title": "Legacy Book",
+                                "author": "Legacy Author",
+                                "cover_url": null,
+                                "is_completed": true
+                              }
+                            ]
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    )
+                }
+            )
+        )
+
+        val books = booksApiClient.books("https://example.test", "token-123")
+        assertEquals(2, books.size)
+
+        val wok = books[0]
+        assertEquals("1", wok.id)
+        assertEquals("Book One of the Stormlight Archive", wok.subtitle)
+        assertEquals("Michael Kramer", wok.narrator)
+        assertEquals(2010, wok.publishedYear)
+        assertEquals(listOf("Fantasy", "Epic"), wok.genres)
+        assertEquals(42, wok.progressPercent)
+        assertEquals(1_778_846_400_000L, wok.lastPlayedAtEpochMillis)
+        assertEquals(1_777_624_200_000L, wok.insertedAtEpochMillis)
+        assertEquals(1, wok.collections.size)
+        assertEquals("4", wok.collections.single().id)
+        assertEquals("The Stormlight Archive", wok.collections.single().name)
+        assertEquals("1", wok.collections.single().sequence)
+        assertEquals(1.0, wok.collections.single().sortOrder)
+
+        val legacy = books[1]
+        assertEquals("2", legacy.id)
+        assertTrue(legacy.isCompleted)
+        assertNull(legacy.subtitle)
+        assertEquals(0, legacy.progressPercent)
+        assertTrue(legacy.collections.isEmpty())
+    }
+
+    @Test
+    fun `collections list and detail parse nested hierarchy, next_book_id, and custom vs mosaic covers`() = runTest {
+        val booksApiClient = BooksApiClient(
+            SonnetApiClient(
+                MockEngine { request ->
+                    when (request.url.encodedPath) {
+                        "/api/collections" -> respond(
+                            content = """
+                                [
+                                  {
+                                    "id": 7,
+                                    "name": "The Cosmere",
+                                    "author": "Brandon Sanderson",
+                                    "description": "Shared universe",
+                                    "cover_url": null,
+                                    "preview_cover_urls": ["https://storage.test/c1", "https://storage.test/c2"],
+                                    "parent_collection_ids": [],
+                                    "is_top_level": true,
+                                    "item_count": 2,
+                                    "book_count": 2,
+                                    "completed_count": 1,
+                                    "is_completed": false,
+                                    "inserted_at": "2026-05-01T08:00:00Z",
+                                    "last_played_at": "2026-05-15T12:00:00Z"
+                                  }
+                                ]
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        )
+
+                        "/api/collections/7" -> respond(
+                            content = """
+                                {
+                                  "id": 7,
+                                  "name": "The Cosmere",
+                                  "author": "Brandon Sanderson",
+                                  "description": "Shared universe",
+                                  "cover_url": null,
+                                  "preview_cover_urls": ["https://storage.test/c1", "https://storage.test/c2"],
+                                  "parent_collection_ids": [],
+                                  "is_top_level": true,
+                                  "item_count": 2,
+                                  "book_count": 2,
+                                  "completed_count": 1,
+                                  "is_completed": false,
+                                  "inserted_at": "2026-05-01T08:00:00Z",
+                                  "last_played_at": "2026-05-15T12:00:00Z",
+                                  "next_book_id": 2,
+                                  "items": [
+                                    {
+                                      "id": 100,
+                                      "type": "collection",
+                                      "position": 0,
+                                      "sequence": "1",
+                                      "sort_order": 1.0,
+                                      "collection": {
+                                        "id": 8,
+                                        "name": "Mistborn",
+                                        "author": "Brandon Sanderson",
+                                        "description": null,
+                                        "cover_url": "https://storage.test/mistborn-custom.jpg",
+                                        "preview_cover_urls": ["https://storage.test/c1"],
+                                        "parent_collection_ids": [7],
+                                        "is_top_level": false,
+                                        "item_count": 1,
+                                        "book_count": 1,
+                                        "completed_count": 0,
+                                        "is_completed": false,
+                                        "inserted_at": "2026-05-01T08:05:00Z",
+                                        "last_played_at": null
+                                      }
+                                    },
+                                    {
+                                      "id": 101,
+                                      "type": "book",
+                                      "position": 1,
+                                      "sequence": "2",
+                                      "sort_order": 2.0,
+                                      "book": {
+                                        "id": 1,
+                                        "title": "Elantris",
+                                        "author": "Brandon Sanderson",
+                                        "cover_url": "https://storage.test/c2",
+                                        "is_completed": true,
+                                        "progress_percent": 100,
+                                        "last_played_at": "2026-05-15T12:00:00Z",
+                                        "inserted_at": "2026-05-01T08:10:00Z",
+                                        "collections": [
+                                          { "id": 7, "name": "The Cosmere", "sequence": "2", "sort_order": 2.0 }
+                                        ]
+                                      }
+                                    }
+                                  ]
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        )
+
+                        else -> respond(status = HttpStatusCode.NotFound, content = "{\"error\":\"Not Found\"}")
+                    }
+                }
+            )
+        )
+
+        val summaries = booksApiClient.collections("https://example.test", "token-123")
+        assertEquals(1, summaries.size)
+        val cosmere = summaries.single()
+        assertEquals("7", cosmere.id)
+        assertEquals("Brandon Sanderson", cosmere.author)
+        assertNull(cosmere.coverUrl)
+        assertEquals(listOf("https://storage.test/c1", "https://storage.test/c2"), cosmere.previewCoverUrls)
+        assertTrue(cosmere.isTopLevel)
+        assertEquals(1, cosmere.completedCount)
+        assertEquals(2, cosmere.bookCount)
+
+        val detail = booksApiClient.collection("https://example.test", "token-123", "7")
+        assertEquals("2", detail.nextBookId)
+        assertEquals(2, detail.items.size)
+
+        val first = detail.items[0] as CollectionDetailItem.SubCollectionItem
+        assertEquals("100", first.id)
+        assertEquals("1", first.sequence)
+        assertEquals("8", first.collection.id)
+        assertEquals("https://storage.test/mistborn-custom.jpg", first.collection.coverUrl)
+        assertEquals(listOf("7"), first.collection.parentCollectionIds)
+        assertFalse(first.collection.isTopLevel)
+
+        val second = detail.items[1] as CollectionDetailItem.BookItem
+        assertEquals("101", second.id)
+        assertEquals("2", second.sequence)
+        assertEquals("Elantris", second.book.title)
+        assertTrue(second.book.isCompleted)
+        assertEquals(100, second.book.progressPercent)
+    }
+
+    @Test
+    fun `collection complete and incomplete send bearer PUT requests`() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val booksApiClient = BooksApiClient(
+            SonnetApiClient(
+                MockEngine {
+                    requests += it
+                    respond(status = HttpStatusCode.NoContent, content = "")
+                }
+            )
+        )
+
+        booksApiClient.markCollectionComplete("https://example.test", "token-123", "7")
+        booksApiClient.markCollectionIncomplete("https://example.test", "token-123", "7")
+
+        assertEquals(2, requests.size)
+        assertEquals(HttpMethod.Put, requests[0].method)
+        assertEquals("https://example.test/api/collections/7/complete", requests[0].url.toString())
+        assertEquals("Bearer token-123", requests[0].headers[HttpHeaders.Authorization])
+
+        assertEquals(HttpMethod.Put, requests[1].method)
+        assertEquals("https://example.test/api/collections/7/incomplete", requests[1].url.toString())
+        assertEquals("Bearer token-123", requests[1].headers[HttpHeaders.Authorization])
     }
 }
